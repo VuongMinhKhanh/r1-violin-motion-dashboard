@@ -278,6 +278,8 @@ class MotionDashboardHandler(BaseHTTPRequestHandler):
             path = self._request_path()
             if path == "/":
                 self._send(200, self.server.ui_path.read_bytes(), "text/html; charset=utf-8")
+            elif path == "/healthz":
+                self._json(200, {"status": "ok", "simulation_only": True})
             elif path == "/api/status":
                 self._json(200, self.server.controller.status())
             else:

@@ -53,7 +53,53 @@ sampling found transient `head_yaw_link ↔ waist_yaw_link` contact. The accepte
 route moves arms, waist, and head pitch while head yaw remains at standing,
 then applies head yaw. B→A reverses the exact same route.
 
-## Quick start
+## One-click desktop app (Windows + WSL)
+
+This is a local desktop deployment because the native MuJoCo viewer cannot run
+as a hosted GitHub Pages application. Requirements are Windows 10/11, WSL with
+WSLg, and Python 3.11+ inside the selected WSL distribution.
+
+After cloning the repository, open it in Windows Explorer and double-click:
+
+```text
+Install R1 Violin Dashboard App.cmd
+```
+
+That one-time installer creates:
+
+```text
+Desktop\R1 Violin Dashboard.lnk
+```
+
+From then on, click **R1 Violin Dashboard** on the Windows Desktop. The app:
+
+1. resolves the correct WSL distribution and repository path;
+2. creates `.venv` and installs dependencies only on first launch or after
+   `pyproject.toml` changes;
+3. runs the simulation safety/trajectory verifier;
+4. launches the native MuJoCo viewer and local dashboard in a hidden WSL
+   process;
+5. waits for readiness and opens `http://127.0.0.1:8791/` automatically.
+
+You can also skip shortcut installation and directly double-click:
+
+```text
+Launch R1 Violin Dashboard.cmd
+```
+
+The first launch can take several minutes while Python packages install.
+Subsequent launches reuse the environment. Close the MuJoCo viewer to stop the
+app. Startup logs are stored at:
+
+```text
+%LOCALAPPDATA%\R1ViolinDashboard\app.log
+%LOCALAPPDATA%\R1ViolinDashboard\app-error.log
+```
+
+The app remains loopback-only and simulation-only; one-click deployment does
+not add a robot SDK, DDS publisher, hardware adapter, or remote bind address.
+
+## Manual CLI quick start
 
 Requirements: Python 3.11+ and a desktop session capable of displaying MuJoCo.
 
@@ -135,6 +181,9 @@ src/r1_violin_motion_dashboard/
   assets/model/             relocatable MuJoCo XML and R1 meshes
   assets/poses/             reviewed simulation-only endpoint B
 scripts/run_dashboard.sh    bootstrap, verify, and launch
+scripts/launch_app.sh       idempotent one-click app bootstrap
+scripts/windows/            Windows launcher and shortcut installer
+*.cmd                       direct launch and one-time app installer
  tests/                     controller, API, UI, and path acceptance tests
 ```
 

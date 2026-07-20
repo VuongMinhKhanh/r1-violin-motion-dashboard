@@ -83,6 +83,11 @@ class ApiAndUiTests(unittest.TestCase):
         with urlopen(request, timeout=3) as response:
             return json.load(response)
 
+    def test_health_endpoint_is_lightweight_and_simulation_only(self):
+        with urlopen(self.base + "/healthz", timeout=3) as response:
+            payload = json.load(response)
+        self.assertEqual(payload, {"status": "ok", "simulation_only": True})
+
     def test_same_origin_api_accepts_standing_reset_and_rejects_cross_origin(self):
         status = self.post("reset")
         self.assertEqual(status["last_command"], "reset")
