@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "r1-violin-motion-dashboard"
+version = "1.0.0"
+description = "Simulation-only MuJoCo dashboard for one-shot R1 standing-to-violin-pose transitions"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "R1 Violin Motion Dashboard contributors"}]
+keywords = ["mujoco", "robotics", "simulation", "unitree-r1", "dashboard"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+  "mujoco>=3.2,<4",
+  "numpy>=1.26,<3",
+]
+
+[project.optional-dependencies]
+test = []
+
+[project.scripts]
+r1-violin-dashboard = "r1_violin_motion_dashboard.dashboard:main"
+r1-violin-verify = "r1_violin_motion_dashboard.motion:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+r1_violin_motion_dashboard = [
+  "web/*.html",
+  "assets/model/*.xml",
+  "assets/model/LICENSE",
+  "assets/model/meshes/*.STL",
+  "assets/poses/*.json",
+]
