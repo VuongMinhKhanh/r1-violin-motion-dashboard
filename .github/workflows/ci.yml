@@ -10,7 +10,7 @@ jobs:
       matrix:
         python-version: ["3.11", "3.13"]
     env:
-      MUJOCO_GL: egl
+      MUJOCO_GL: disable
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
