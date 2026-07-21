@@ -47,7 +47,7 @@ if ($spec.Distro -notmatch '^[A-Za-z0-9._-]+$') {
 $url = "http://127.0.0.1:$Port/"
 $statusUrl = "${url}healthz"
 $safeLinuxPath = $spec.LinuxPath.Replace("'", "'\''")
-$bashCommand = "cd -- '$safeLinuxPath' && exec ./scripts/launch_app.sh"
+$bashCommand = "cd -- '$safeLinuxPath' && exec env R1_VIOLIN_PORT=$Port ./scripts/launch_app.sh"
 $arguments = @(
     '-d', $spec.Distro,
     'bash', '-lc', $bashCommand

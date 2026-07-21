@@ -48,6 +48,7 @@ class OneClickLauncherContractTests(unittest.TestCase):
         self.assertIn("Start-Process", script)
         self.assertIn("-WindowStyle Hidden", script)
         self.assertIn("scripts/launch_app.sh", script)
+        self.assertIn("R1_VIOLIN_PORT=$Port", script)
         self.assertIn("Convert-ProjectPath", script)
         self.assertIn("cd --", script)
         self.assertNotIn("Quote-ProcessArgument", script)
