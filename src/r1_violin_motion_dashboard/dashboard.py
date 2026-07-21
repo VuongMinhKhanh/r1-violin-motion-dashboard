@@ -21,6 +21,7 @@ from typing import cast
 from urllib.parse import urlparse
 import webbrowser
 
+import mujoco
 import numpy as np
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
@@ -29,13 +30,12 @@ from .motion import (
     MAX_ACCELERATION_RAD_S2,
     MAX_JERK_RAD_S3,
     MAX_VELOCITY_RAD_S,
+    REVIEWED_CONTACT_BODY_PAIRS,
     StandingTransition,
     load_transition,
 )
-
-
-class MotionCommandError(ValueError):
-    """A dashboard command is invalid for the current simulation state."""
+from .errors import MotionCommandError
+from .hands import DualHandMotionController, load_r1_with_revo2_hands
 
 
 MIN_SPEED_MULTIPLIER = 0.50
@@ -128,6 +128,7 @@ class EndpointHoldController:
     def command(self, action: str) -> dict:
         action = str(action).strip().lower()
         with self._lock:
+            before_qpos = self._qpos.copy()
             if action == "to_pose":
                 if not self._speed_profile()["start_allowed"]:
                     raise MotionCommandError("blocked speed profile cannot start motion")
@@ -146,6 +147,23 @@ class EndpointHoldController:
                     raise MotionCommandError("pose-to-standing requires pose hold")
                 self._state = self.MOVING_TO_STANDING
                 self._elapsed = 0.0
+            elif action == "return_to_standing":
+                # Reverse the exact verified path from its current coordinate.
+                # Acceptance does not change qpos, so interruption cannot snap.
+                if self._state == self.STANDING_HOLD:
+                    self._elapsed = 0.0
+                elif self._state == self.POSE_HOLD:
+                    if not self._speed_profile()["start_allowed"]:
+                        raise MotionCommandError("blocked speed profile cannot start return motion")
+                    self._state = self.MOVING_TO_STANDING
+                    self._elapsed = 0.0
+                elif self._state in {self.MOVING_TO_POSE, self.PAUSED_TO_POSE}:
+                    self._elapsed = self.transition.duration_sec - self._elapsed
+                    self._state = self.MOVING_TO_STANDING
+                elif self._state in {self.MOVING_TO_STANDING, self.PAUSED_TO_STANDING}:
+                    self._state = self.MOVING_TO_STANDING
+                else:
+                    raise MotionCommandError("current state cannot return to standing")
             elif action in {"hold", "pause"}:
                 if self._state == self.MOVING_TO_POSE:
                     self._state = self.PAUSED_TO_POSE
@@ -171,6 +189,8 @@ class EndpointHoldController:
             self._command_revision += 1
             self._last_command = action
             self._update_qpos()
+            if action == "return_to_standing":
+                self._qpos = before_qpos
             return self.status()
 
     def tick(self, dt: float) -> dict:
@@ -190,6 +210,8 @@ class EndpointHoldController:
                     if self._state == self.MOVING_TO_POSE
                     else self.STANDING_HOLD
                 )
+                if self._state == self.STANDING_HOLD and self._last_command == "return_to_standing":
+                    self._last_command = "reset_on_standing_arrival"
             self._update_qpos()
             return self.status()
 
@@ -201,6 +223,10 @@ class EndpointHoldController:
         with self._lock:
             moving = self._moving_state()
             speed_profile = self._speed_profile()
+            reviewed_contact_limits = {
+                REVIEWED_CONTACT_BODY_PAIRS[geom_pair]: limit
+                for geom_pair, limit in self.transition.reviewed_contact_limits_m.items()
+            }
             if self._state == self.POSE_HOLD:
                 progress = 1.0
                 endpoint = "POSE"
@@ -220,9 +246,9 @@ class EndpointHoldController:
                 "static_only": False,
                 "trajectory_available": True,
                 "pose_schema": self.transition.pose_schema,
-                "reviewed_self_contacts": sorted(self.transition.reviewed_contact_limits_m),
-                "endpoint_contacts": sorted(self.transition.reviewed_contact_limits_m),
-                "reviewed_contact_limits_m": dict(self.transition.reviewed_contact_limits_m),
+                "reviewed_self_contacts": sorted(reviewed_contact_limits),
+                "endpoint_contacts": sorted(reviewed_contact_limits),
+                "reviewed_contact_limits_m": reviewed_contact_limits,
                 "state": self._state,
                 "endpoint": endpoint,
                 "progress": progress,
@@ -249,6 +275,7 @@ class EndpointHoldController:
                         self._state == self.POSE_HOLD
                         and speed_profile["start_allowed"]
                     ),
+                    "return_to_standing": self._state != self.STANDING_HOLD,
                     "hold": self._state in {self.MOVING_TO_POSE, self.MOVING_TO_STANDING},
                     "resume": self._state in {self.PAUSED_TO_POSE, self.PAUSED_TO_STANDING},
                     "reset": self._state == self.STANDING_HOLD,
@@ -257,6 +284,65 @@ class EndpointHoldController:
                 "trajectory_kind": "synthetic_deterministic_minimum_jerk",
                 "path_kind": "bounded_two_segment_v7_with_reviewed_head_torso_interface",
             }
+
+
+class ViolinDashboardController:
+    """One authoritative controller for the v7 body path and both Revo2 hands."""
+
+    def __init__(self, transition: StandingTransition) -> None:
+        self.body = EndpointHoldController(transition)
+        self.model = load_r1_with_revo2_hands()
+        self.hands = DualHandMotionController(self.model)
+        self._lock = threading.RLock()
+        self._base_to_combined: list[tuple[int, int]] = []
+        for jid in range(transition.model.njnt):
+            name = mujoco.mj_id2name(transition.model, mujoco.mjtObj.mjOBJ_JOINT, jid)
+            combined_jid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, name)
+            if combined_jid < 0:
+                raise ValueError(f"combined model is missing R1 joint: {name}")
+            self._base_to_combined.append((
+                int(transition.model.jnt_qposadr[jid]),
+                int(self.model.jnt_qposadr[combined_jid]),
+            ))
+
+    def command(self, action: str) -> dict:
+        self.body.command(action)
+        return self.status()
+
+    def set_speed_multiplier(self, multiplier: float) -> dict:
+        self.body.set_speed_multiplier(multiplier)
+        return self.status()
+
+    def hand_command(self, side: str, action: str) -> dict:
+        self.hands.command(side, action)
+        return self.status()
+
+    def set_hand_speed_multiplier(self, multiplier: float) -> dict:
+        self.hands.set_speed_multiplier(multiplier)
+        return self.status()
+
+    def tick(self, dt: float) -> dict:
+        with self._lock:
+            self.body.tick(dt)
+            self.hands.tick(dt)
+            return self.status()
+
+    def qpos(self) -> np.ndarray:
+        with self._lock:
+            data = mujoco.MjData(self.model)
+            mujoco.mj_resetData(self.model, data)
+            body_qpos = self.body.qpos()
+            for base_address, combined_address in self._base_to_combined:
+                data.qpos[combined_address] = body_qpos[base_address]
+            self.hands.apply_to_qpos(data.qpos)
+            return data.qpos.copy()
+
+    def status(self) -> dict:
+        status = self.body.status()
+        status["schema"] = "r1.violin.motion-dashboard.v4"
+        status["hands"] = self.hands.status()
+        status["model_configuration"] = "R1 + official left/right BrainCo Revo2 URDF"
+        return status
 
 
 DashboardController = EndpointHoldController
@@ -379,6 +465,16 @@ class MotionDashboardHandler(BaseHTTPRequestHandler):
                 payload = self.dashboard_server.controller.command(str(body["command"]))
             elif path == "/api/speed":
                 payload = self.dashboard_server.controller.set_speed_multiplier(float(body["multiplier"]))
+            elif path == "/api/hands/command":
+                controller = self.dashboard_server.controller
+                if not hasattr(controller, "hand_command"):
+                    raise MotionCommandError("dual-hand controller is not loaded")
+                payload = controller.hand_command(str(body["side"]), str(body["command"]))
+            elif path == "/api/hands/speed":
+                controller = self.dashboard_server.controller
+                if not hasattr(controller, "set_hand_speed_multiplier"):
+                    raise MotionCommandError("dual-hand controller is not loaded")
+                payload = controller.set_hand_speed_multiplier(float(body["multiplier"]))
             else:
                 self._json(404, {"error": "not_found"})
                 return
@@ -503,7 +599,7 @@ def main(argv: list[str] | None = None) -> int:
         print("DASHBOARD BLOCKED — trajectory acceptance failed", flush=True)
         print(json.dumps(report, sort_keys=True), flush=True)
         return 1
-    controller: DashboardController = EndpointHoldController(transition)
+    controller = ViolinDashboardController(transition)
     readiness = (
         "Acceptance: status=PASS; unexpected_self_contacts=0; "
         f"reviewed_self_contacts={len(cast(list, report['accepted_self_contacts']))}; "

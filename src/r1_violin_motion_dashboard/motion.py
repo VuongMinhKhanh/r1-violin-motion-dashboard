@@ -10,6 +10,7 @@ imports.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -22,12 +23,17 @@ import numpy as np
 PACKAGE_ROOT = Path(__file__).resolve().parent
 DEFAULT_MODEL = PACKAGE_ROOT / "assets" / "model" / "r1_scene.xml"
 DEFAULT_POSE = PACKAGE_ROOT / "assets" / "poses" / "violin_pose_v7_manual_tuned.json"
+REVIEWED_MODEL_BUNDLE_SHA256 = "338b7ebd63c17a510fa9cdad667c401527c41c32f737b254627e8f2193ce29fb"
+REVIEWED_POSE_SHA256 = "5984b4296c026489ed207f67f3471165bf024be0c85d8f53520d83613c7e8a3b"
 
 MAX_VELOCITY_RAD_S = 0.15
 MAX_ACCELERATION_RAD_S2 = 0.25
 MAX_JERK_RAD_S3 = 0.50
 REVIEWED_CONTACT_LIMITS_M = {
-    "head_yaw_link <-> waist_yaw_link": 0.0032,
+    ("head_yaw_collision", "waist_yaw_collision"): 0.0032,
+}
+REVIEWED_CONTACT_BODY_PAIRS = {
+    ("head_yaw_collision", "waist_yaw_collision"): "head_yaw_link <-> waist_yaw_link",
 }
 
 
@@ -44,7 +50,7 @@ class StandingTransition:
         pose_schema: str,
         pose_targets_rad: Mapping[str, float],
         commanded_qpos_addresses: Mapping[str, int],
-        reviewed_contact_limits_m: Mapping[str, float] | None = None,
+        reviewed_contact_limits_m: Mapping[tuple[str, str], float] | None = None,
     ) -> None:
         if len(waypoints) < 2:
             raise ValueError("a transition requires at least two waypoints")
@@ -91,7 +97,8 @@ class StandingTransition:
             raise ValueError("validation requires at least two samples per segment")
         data = mujoco.MjData(self.model)
         contacts: set[str] = set()
-        max_penetration_by_contact: dict[str, float] = {}
+        contact_bodies: dict[tuple[str, str], str] = {}
+        max_penetration_by_contact: dict[tuple[str, str], float] = {}
         violations: set[str] = set()
         max_velocity = 0.0
         max_acceleration = 0.0
@@ -132,8 +139,10 @@ class StandingTransition:
                         violations.add(name)
                 for contact_index in range(data.ncon):
                     contact = data.contact[contact_index]
-                    body1 = int(self.model.geom_bodyid[int(contact.geom1)])
-                    body2 = int(self.model.geom_bodyid[int(contact.geom2)])
+                    geom1 = int(contact.geom1)
+                    geom2 = int(contact.geom2)
+                    body1 = int(self.model.geom_bodyid[geom1])
+                    body2 = int(self.model.geom_bodyid[geom2])
                     if body1 == 0 or body2 == 0:
                         continue
                     name1 = mujoco.mj_id2name(
@@ -143,21 +152,31 @@ class StandingTransition:
                         self.model, mujoco.mjtObj.mjOBJ_BODY, body2
                     ) or str(body2)
                     pair = " <-> ".join(sorted((name1, name2)))
+                    geom_name1 = str(self.model.geom(geom1).name or f"unnamed_geom_{geom1}")
+                    geom_name2 = str(self.model.geom(geom2).name or f"unnamed_geom_{geom2}")
+                    geom_pair = (
+                        (geom_name1, geom_name2)
+                        if geom_name1 <= geom_name2
+                        else (geom_name2, geom_name1)
+                    )
                     contacts.add(pair)
-                    max_penetration_by_contact[pair] = max(
-                        max_penetration_by_contact.get(pair, 0.0),
+                    contact_bodies[geom_pair] = pair
+                    max_penetration_by_contact[geom_pair] = max(
+                        max_penetration_by_contact.get(geom_pair, 0.0),
                         max(0.0, -float(contact.dist)),
                     )
             elapsed_base += duration
 
         accepted_contacts: list[dict[str, float | str]] = []
         unexpected_contacts: list[str] = []
-        for pair in sorted(contacts):
-            penetration = max_penetration_by_contact[pair]
-            limit = self.reviewed_contact_limits_m.get(pair)
+        for geom_pair in sorted(max_penetration_by_contact):
+            pair = contact_bodies[geom_pair]
+            penetration = max_penetration_by_contact[geom_pair]
+            limit = self.reviewed_contact_limits_m.get(geom_pair)
             if limit is not None and penetration <= limit + 1e-12:
                 accepted_contacts.append({
                     "pair": pair,
+                    "geom_pair": " <-> ".join(geom_pair),
                     "max_penetration_m": penetration,
                     "limit_m": limit,
                 })
@@ -196,6 +215,17 @@ def _joint_address(model, name: str) -> int:
     return int(model.jnt_qposadr[joint_id])
 
 
+def _model_bundle_sha256(model_path: Path) -> str:
+    root = model_path.parent
+    digest = hashlib.sha256()
+    for path in sorted(candidate for candidate in root.rglob("*") if candidate.is_file()):
+        digest.update(path.relative_to(root).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
 def load_transition(model_path: Path | str = DEFAULT_MODEL, pose_path: Path | str = DEFAULT_POSE) -> StandingTransition:
     model_path = Path(model_path).expanduser().resolve()
     pose_path = Path(pose_path).expanduser().resolve()
@@ -203,6 +233,10 @@ def load_transition(model_path: Path | str = DEFAULT_MODEL, pose_path: Path | st
         raise TransitionError(f"MuJoCo model does not exist: {model_path}")
     if not pose_path.is_file():
         raise TransitionError(f"reviewed pose does not exist: {pose_path}")
+    if _model_bundle_sha256(model_path) != REVIEWED_MODEL_BUNDLE_SHA256:
+        raise TransitionError("reviewed model digest mismatch")
+    if hashlib.sha256(pose_path.read_bytes()).hexdigest() != REVIEWED_POSE_SHA256:
+        raise TransitionError("reviewed pose digest mismatch")
 
     payload = json.loads(pose_path.read_text(encoding="utf-8"))
     if payload.get("schema") != "r1.violin.manual_tuned.v7":

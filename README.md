@@ -13,8 +13,9 @@ Each command is one-shot. There is no automatic looping or reversal.
 Endpoint B is the exact 26-value `r1.violin.manual_tuned.v7` state captured from
 MuJoCo's native joint tuner and accepted by the user. The lower body and waist
 remain at standing; both arms, both wrist-roll joints, head pitch, and head yaw
-follow the reviewed v7 values. This does not add wrist pitch/yaw, a Revo2 hand,
-bow contact, grip-force evidence, or hardware approval.
+follow the reviewed v7 values. The simulation additionally attaches the official,
+side-specific left and right BrainCo Revo2 URDF models. This does not add wrist
+pitch/yaw, bow/violin contact, grip-force evidence, or hardware approval.
 
 > **Synthetic deterministic joint-space transition—not captured human motion.**
 
@@ -34,7 +35,10 @@ clearance, violin/support clearance, or physical safety.
 **Reset never moves or snaps joints.** It is clickable only at `STANDING_HOLD`
 and acknowledges/reinitializes controller state while preserving the exact
 standing configuration. From any other state, Reset is rejected. Physical
-return in the simulation always uses the bounded **Pose → Standing** trajectory.
+return in the simulation always uses the bounded reverse trajectory. The
+authority-reducing **Return to Standing** command may interrupt A→B: it reverses
+the same path from the exact current path coordinate without changing qpos on
+acceptance, reaches standing, and only then records the reset acknowledgement.
 During movement, **Hold current** pauses the interpolated configuration.
 
 Any future hardware integration must be a separate reviewed project. A physical
@@ -75,6 +79,28 @@ Speed can be changed only at `STANDING_HOLD` or `POSE_HOLD`. It is locked during
 movement and while paused, so one transition cannot change timing halfway
 through. The red zone remains selectable for clear threshold visualization, but
 the server—not only the browser—rejects motion-start commands there.
+
+### Revo2 Hands tab
+
+The separate **Revo2 hands** tab commands left, right, or both hands between
+neutral and a draft saved pose:
+
+- left: `LEFT_VIOLIN_HOLD`;
+- right: `RIGHT_BOW_POWER_GRIP`;
+- six normalized independent channels per side: `thumb_aux`, `thumb_flex`,
+  `index_flex`, `middle_flex`, `ring_flex`, and `pinky_flex`;
+- five distal joints per side derived from the official URDF mimic ratios and
+  clamped to the URDF joint limits;
+- synchronized quintic minimum-jerk transitions with one-shot endpoint holds;
+- hand speed from `0.50×` through `1.50×`, changeable only while both hands are
+  held (including a paused transition). A paused speed change preserves the
+  current pose exactly and re-times the remaining path.
+
+The `1.50×` request is time-stretched as needed to keep the largest modeled hand
+joint below the simulation cap of `0.60 rad/s`; speed selection never overrides
+that bound. The supplied photographs seed qualitative visual presets, not exact
+motor measurements. MuJoCo cannot validate grip force, instrument retention,
+thermal limits, skin compliance, or emergency release under load.
 
 Direct simultaneous interpolation is intentionally not used. The accepted route
 moves the reviewed arms and head pitch while head yaw remains at standing, then

@@ -44,4 +44,8 @@ r1_violin_motion_dashboard = [
   "assets/model/LICENSE",
   "assets/model/meshes/*.STL",
   "assets/poses/*.json",
+  "assets/revo2/LICENSE",
+  "assets/revo2/urdf/*.urdf",
+  "assets/revo2/meshes/revo2_left_hand/*.STL",
+  "assets/revo2/meshes/revo2_right_hand/*.STL",
 ]

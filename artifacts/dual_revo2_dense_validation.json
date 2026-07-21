@@ -1,0 +1,41 @@
+{
+  "acceptance": {
+    "exact_return": true,
+    "hand_velocity_cap_0_60_rad_s": true,
+    "interrupt_continuity": true,
+    "joint_limits": true
+  },
+  "body_state": "STANDING_HOLD",
+  "exact_return_to_initial": true,
+  "forward_steps": 5479,
+  "interrupt_no_snap_exact": true,
+  "joint_limit_violations": 0,
+  "left_state": "NEUTRAL_HOLD",
+  "limitations": [
+    "Kinematic MuJoCo validation only; no grip force, hardware safety, thermal, or instrument-retention claim.",
+    "Hand presets are draft visual targets qualitatively seeded from supplied images.",
+    "Observed same-hand mesh contacts are reported, not treated as proof of physical grip quality."
+  ],
+  "max_acceleration_rad_s2": 0.5247197164148787,
+  "max_per_sample_step_rad": 0.00297421507542428,
+  "max_velocity_rad_s": 0.594843015084856,
+  "model": {
+    "nbody": 71,
+    "njnt": 48,
+    "nmesh": 76,
+    "nq": 48
+  },
+  "observed_self_contacts_by_body": {
+    "head_yaw_link <-> waist_yaw_link": 0.0029573065926774946,
+    "left_base_link <-> left_thumb_proximal_link": 0.00020215750007904036,
+    "right_index_distal_link <-> right_thumb_proximal_link": 0.0015965343943077303,
+    "right_index_touch_link <-> right_thumb_proximal_link": 0.0004801094346411056
+  },
+  "return_steps": 5479,
+  "right_state": "NEUTRAL_HOLD",
+  "sample_dt_sec": 0.005,
+  "samples": 10958,
+  "schema": "r1.violin.dual-revo2.dense-validation.v2",
+  "simulation_only": true,
+  "speed_multiplier": 1.5
+}

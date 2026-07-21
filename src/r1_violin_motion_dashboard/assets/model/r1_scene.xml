@@ -161,7 +161,7 @@
         <inertial pos="-0.000648 -5.2e-05 0.144497" quat="0.999887 -0.0030653 -0.0143494 -0.00317387" mass="6.0242" diaginertia="0.0609794 0.0506456 0.024571"/>
         <joint name="waist_yaw_joint" pos="0 0 0" axis="0 0 1" range="-2.618 2.618" actuatorfrcrange="-60 60"/>
         <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.95 0.95 0.95 1" mesh="waist_yaw_link"/>
-        <geom type="mesh" rgba="0.95 0.95 0.95 1" mesh="waist_yaw_link"/>
+        <geom name="waist_yaw_collision" type="mesh" rgba="0.95 0.95 0.95 1" mesh="waist_yaw_link"/>
         <body name="left_shoulder_pitch_link" pos="0 0.085688 0.19749" quat="0.99144 0.130561 0 0">
           <inertial pos="0.00294386 0.0447687 -0.0228687" quat="0.933514 0.315801 -0.107611 0.131308" mass="0.83795" diaginertia="0.000664554 0.000644431 0.000530845"/>
           <joint name="left_shoulder_pitch_joint" pos="0 0 0" axis="0 1 0" range="-3.1416 2.0944" actuatorfrcrange="-60 60"/>
@@ -231,7 +231,7 @@
             <inertial pos="0.0221166 -4.725e-05 0.00199411" quat="0.00116008 0.901357 0.00238347 0.433068" mass="0.714322" diaginertia="0.00205103 0.00202452 0.00144527"/>
             <joint name="head_yaw_joint" pos="0 0 0" axis="0 0 1" range="-2.0071 2.0071" actuatorfrcrange="-33 33"/>
             <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.95 0.95 0.95 1" mesh="head_yaw_link"/>
-            <geom type="mesh" rgba="0.95 0.95 0.95 1" mesh="head_yaw_link"/>
+            <geom name="head_yaw_collision" type="mesh" rgba="0.95 0.95 0.95 1" mesh="head_yaw_link"/>
           </body>
         </body>
       </body>
