@@ -1,0 +1,78 @@
+{
+  "schema": "r1.violin.static_head_lookat_left_palm_inward.v6",
+  "base_pose_schema": "r1.violin.static_head_lookat.v5",
+  "deployable": false,
+  "simulation_only": true,
+  "safety": [
+    "no_hardware_motion",
+    "no_dds",
+    "no_sdk_network",
+    "no_lowcmd",
+    "no_rl_or_training"
+  ],
+  "accepted_arm_source": "reviewed v5 endpoint with user-directed left wrist roll only",
+  "model_path": "r1_violin_motion_dashboard/assets/model/r1_scene.xml",
+  "target_semantics": "v5 violin endpoint with left palm visually oriented inward using only left wrist roll",
+  "base_target_world_m": [
+    0.11250169283682952,
+    0.276876555078988,
+    0.2543922900244507
+  ],
+  "head_gaze_origin_world_m": [
+    0.09579633010653588,
+    0.0,
+    0.39765518668245775
+  ],
+  "head_gaze_direction_world": [
+    0.7159692742234893,
+    0.465614520325114,
+    -0.5201837337232913
+  ],
+  "head_pitch_rad": 0.62832,
+  "head_pitch_deg": 36.00008418365989,
+  "head_yaw_rad": 0.4843288674284294,
+  "head_yaw_deg": 27.75000000000017,
+  "current_angular_error_deg": 79.91840903125282,
+  "angular_error_deg": 46.37275644166962,
+  "improvement_deg": 33.5456525895832,
+  "pitch_at_limit": true,
+  "yaw_at_limit": false,
+  "optimizer_success": true,
+  "optimizer_nfev": 25857,
+  "self_contacts": [],
+  "change_scope": [
+    "left_wrist_roll_joint"
+  ],
+  "left_wrist_roll_rad": -0.5235987755982988,
+  "left_wrist_roll_deg": -30.0,
+  "joint_targets_rad": {
+    "left_shoulder_pitch_joint": 0.5750758996991868,
+    "left_shoulder_roll_joint": 0.4510902352109277,
+    "left_shoulder_yaw_joint": 1.0687501152458343,
+    "left_elbow_joint": -0.9656399999999998,
+    "left_wrist_roll_joint": -0.5235987755982988,
+    "right_shoulder_pitch_joint": -1.062502682437987,
+    "right_shoulder_roll_joint": -0.4998992944994821,
+    "right_shoulder_yaw_joint": 1.268071744466241,
+    "right_elbow_joint": -0.4277355828444521,
+    "right_wrist_roll_joint": 0.0,
+    "head_pitch_joint": 0.62832,
+    "head_yaw_joint": 0.4843288674284294
+  },
+  "preserved_exactly_from_v5": [
+    "left_shoulder_pitch_joint",
+    "left_shoulder_roll_joint",
+    "left_shoulder_yaw_joint",
+    "left_elbow_joint",
+    "right_shoulder_pitch_joint",
+    "right_shoulder_roll_joint",
+    "right_shoulder_yaw_joint",
+    "right_elbow_joint",
+    "right_wrist_roll_joint",
+    "head_pitch_joint",
+    "head_yaw_joint"
+  ],
+  "method": "reviewed torso-side contact-sheet selection from -90 to +90 degrees; smallest clear non-zero inward-facing candidate",
+  "visual_review": "At -30 degrees the stock closed-fist palm cavity remains visible from the torso side while creating an explicit wrist-only transition.",
+  "limitation": "Stock R1 closed-fist mesh only; no Revo2 hand, bow geometry, grip-force proof, or real-hardware approval."
+}

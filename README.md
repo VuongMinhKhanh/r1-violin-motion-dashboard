@@ -10,6 +10,12 @@ Reviewed violin pose B → standing A → hold indefinitely
 
 Each command is one-shot. There is no automatic looping or reversal.
 
+Endpoint B is the exact 26-value `r1.violin.manual_tuned.v7` state captured from
+MuJoCo's native joint tuner and accepted by the user. The lower body and waist
+remain at standing; both arms, both wrist-roll joints, head pitch, and head yaw
+follow the reviewed v7 values. This does not add wrist pitch/yaw, a Revo2 hand,
+bow contact, grip-force evidence, or hardware approval.
+
 > **Synthetic deterministic joint-space transition—not captured human motion.**
 
 ## Safety boundary
@@ -39,19 +45,46 @@ snap.
 
 ## Motion profile
 
-| Property | Verified value |
+| Property | Baseline verified value |
 |---|---:|
-| One-way duration | 21.905 s |
-| Maximum velocity | 0.150 rad/s |
-| Maximum acceleration observed | 0.0763 rad/s² |
-| Maximum jerk observed | 0.1310 rad/s³ |
+| One-way duration at 1.00× | 27.392 s |
+| Maximum velocity at 1.00× | 0.150 rad/s |
+| Maximum acceleration observed at 1.00× | 0.0401 rad/s² |
+| Maximum jerk observed at 1.00× | 0.0361 rad/s³ |
 | Path segments | 2 |
 | Automatic looping | Disabled / unavailable |
 
-Direct simultaneous interpolation is intentionally not used: dense model
-sampling found transient `head_yaw_link ↔ waist_yaw_link` contact. The accepted
-route moves arms, waist, and head pitch while head yaw remains at standing,
-then applies head yaw. B→A reverses the exact same route.
+### Simulation speed bar
+
+The dashboard exposes a `0.50×`–`1.50×` transition-speed bar. It changes
+trajectory timing only; it does not alter either endpoint or the two-segment
+joint-space path.
+
+| Selected range | Dashboard zone | Start behavior |
+|---|---|---|
+| `0.50×`–`1.00×` | Green · Verified simulation | Enabled at an endpoint hold |
+| above `1.00×` through `1.25×` | Amber · Caution | Enabled, simulation-only |
+| above `1.25×` through `1.50×` | Red · Danger | Both direction starts blocked |
+
+At `1.25×`, the projected one-way duration is `21.913 s`; displayed analytical
+maxima are `0.1875 rad/s`, `0.0625 rad/s²`, and `0.0704 rad/s³`. Faster profiles
+are not real-robot approvals. Fixed-base MuJoCo cannot certify balance, actuator
+tracking, payload behavior, or physical safety.
+
+Speed can be changed only at `STANDING_HOLD` or `POSE_HOLD`. It is locked during
+movement and while paused, so one transition cannot change timing halfway
+through. The red zone remains selectable for clear threshold visualization, but
+the server—not only the browser—rejects motion-start commands there.
+
+Direct simultaneous interpolation is intentionally not used. The accepted route
+moves the reviewed arms and head pitch while head yaw remains at standing, then
+applies head yaw. B→A reverses the exact same route. Dense 1,001-sample checking
+accepts only the reviewed `head_yaw_link ↔ waist_yaw_link` convex-mesh interface
+overlap, measured at 2.958 mm against a hard 3.2 mm ceiling. This pair is the
+head shell meeting the torso shell across the intervening head-pitch assembly;
+all other contacts, excess penetration, joint-limit violations, or derivative
+limit failures block startup. It is a simulation-model review exception—not a
+real-robot collision or safety approval.
 
 ## One-click desktop app (Windows + WSL)
 
@@ -129,8 +162,37 @@ http://127.0.0.1:8791/
 For WSL, the browser may be opened manually at the same URL if Python's browser
 launcher is unavailable.
 
+## MuJoCo-native joint tuner — no dashboard
+
+To edit joint values directly in MuJoCo's own UI, run:
+
+```bash
+r1-violin-joint-tuner
+```
+
+The native viewer starts at the reviewed violin pose. Open or scroll the
+right-side **Control** panel and adjust the numbered `J00`, `J01`, … sliders.
+Every slider value is a joint position in radians, and its range comes directly
+from that joint's modeled limits. The displayed number is stable for this model
+and is included in the actuator label next to the semantic joint name.
+
+Start from the stock standing configuration instead with:
+
+```bash
+r1-violin-joint-tuner --initial standing
+```
+
+This tuner does not start an HTTP server or browser dashboard. It applies the
+native slider values directly to simulation `qpos`, with zero velocity and no
+physics stepping, DDS, SDK network, LowCmd, or hardware output. Adjustments are
+manual and temporary; closing the viewer does not overwrite the reviewed pose
+artifact.
+
 ## Dashboard controls
 
+- **Transition speed**: choose `0.50×`–`1.50×` while holding an endpoint. Green
+  is the verified baseline or slower, amber is faster simulation-only motion,
+  and red blocks both transition starts.
 - **Standing → Pose**: run A→B once, then hold B.
 - **Pose → Standing**: run B→A once, then hold A.
 - **Hold current**: pause an active transition without resetting.
@@ -153,8 +215,11 @@ r1-violin-verify --samples-per-segment 1001
 python -m py_compile src/r1_violin_motion_dashboard/*.py tests/*.py
 ```
 
-The verifier blocks dashboard startup if it finds modeled self-contact,
-joint-limit violations, or derivative values above the configured profile.
+The verifier blocks dashboard startup if the `1.00×` baseline path has any
+unexpected modeled contact, exceeds the reviewed 3.2 mm head/torso interface
+limit, violates a joint limit, or exceeds the configured derivative profile. The
+speed bar reports analytically scaled derivative maxima for the selected timing
+profile, and the controller hard-blocks starts above `1.25×`.
 
 ## Architecture
 

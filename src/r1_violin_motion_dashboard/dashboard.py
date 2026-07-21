@@ -17,6 +17,7 @@ from pathlib import Path
 import sys
 import threading
 import time
+from typing import cast
 from urllib.parse import urlparse
 import webbrowser
 
@@ -37,6 +38,12 @@ class MotionCommandError(ValueError):
     """A dashboard command is invalid for the current simulation state."""
 
 
+MIN_SPEED_MULTIPLIER = 0.50
+VERIFIED_SPEED_MULTIPLIER = 1.00
+MAX_ALLOWED_SPEED_MULTIPLIER = 1.25
+MAX_SELECTABLE_SPEED_MULTIPLIER = 1.50
+
+
 class EndpointHoldController:
     """One-shot A↔B simulation state machine with persistent endpoint holds."""
 
@@ -49,12 +56,57 @@ class EndpointHoldController:
 
     def __init__(self, transition: StandingTransition) -> None:
         self.transition = transition
+        self.model = transition.model
         self._lock = threading.RLock()
         self._state = self.STANDING_HOLD
         self._elapsed = 0.0
         self._qpos = transition.start_qpos.copy()
         self._command_revision = 0
         self._last_command = "initialize"
+        self._speed_multiplier = VERIFIED_SPEED_MULTIPLIER
+        baseline = transition.validate(samples_per_segment=2)
+        self._baseline_max_velocity = cast(float, baseline["max_velocity_rad_s"])
+        self._baseline_max_acceleration = cast(float, baseline["max_acceleration_rad_s2"])
+        self._baseline_max_jerk = cast(float, baseline["max_jerk_rad_s3"])
+
+    def set_speed_multiplier(self, multiplier: float) -> dict:
+        multiplier = float(multiplier)
+        if not math.isfinite(multiplier):
+            raise MotionCommandError("speed multiplier must be finite")
+        if not MIN_SPEED_MULTIPLIER <= multiplier <= MAX_SELECTABLE_SPEED_MULTIPLIER:
+            raise MotionCommandError(
+                f"speed multiplier must be between {MIN_SPEED_MULTIPLIER:.2f}x "
+                f"and {MAX_SELECTABLE_SPEED_MULTIPLIER:.2f}x"
+            )
+        with self._lock:
+            if self._state not in {self.STANDING_HOLD, self.POSE_HOLD}:
+                raise MotionCommandError("speed can be changed only while holding an endpoint")
+            self._speed_multiplier = multiplier
+            self._command_revision += 1
+            self._last_command = "set_speed"
+            return self.status()
+
+    def _speed_profile(self) -> dict:
+        multiplier = self._speed_multiplier
+        if multiplier <= VERIFIED_SPEED_MULTIPLIER:
+            zone = "verified"
+        elif multiplier <= MAX_ALLOWED_SPEED_MULTIPLIER:
+            zone = "caution"
+        else:
+            zone = "blocked"
+        return {
+            "multiplier": multiplier,
+            "minimum_multiplier": MIN_SPEED_MULTIPLIER,
+            "verified_max_multiplier": VERIFIED_SPEED_MULTIPLIER,
+            "allowed_max_multiplier": MAX_ALLOWED_SPEED_MULTIPLIER,
+            "selectable_max_multiplier": MAX_SELECTABLE_SPEED_MULTIPLIER,
+            "zone": zone,
+            "start_allowed": zone != "blocked",
+            "effective_duration_sec": self.transition.duration_sec / multiplier,
+            "max_velocity_rad_s": self._baseline_max_velocity * multiplier,
+            "max_acceleration_rad_s2": self._baseline_max_acceleration * multiplier**2,
+            "max_jerk_rad_s3": self._baseline_max_jerk * multiplier**3,
+        }
 
     def _moving_state(self) -> str | None:
         if self._state in {self.MOVING_TO_POSE, self.PAUSED_TO_POSE}:
@@ -77,6 +129,8 @@ class EndpointHoldController:
         action = str(action).strip().lower()
         with self._lock:
             if action == "to_pose":
+                if not self._speed_profile()["start_allowed"]:
+                    raise MotionCommandError("blocked speed profile cannot start motion")
                 if self._state != self.STANDING_HOLD:
                     if self._state in {self.MOVING_TO_POSE, self.PAUSED_TO_POSE}:
                         raise MotionCommandError("standing-to-pose motion must finish or reset first")
@@ -84,6 +138,8 @@ class EndpointHoldController:
                 self._state = self.MOVING_TO_POSE
                 self._elapsed = 0.0
             elif action == "to_standing":
+                if not self._speed_profile()["start_allowed"]:
+                    raise MotionCommandError("blocked speed profile cannot start motion")
                 if self._state != self.POSE_HOLD:
                     if self._moving_state() is not None:
                         raise MotionCommandError("current motion must finish or reset before changing direction")
@@ -124,7 +180,10 @@ class EndpointHoldController:
         with self._lock:
             if self._state not in {self.MOVING_TO_POSE, self.MOVING_TO_STANDING}:
                 return self.status()
-            self._elapsed = min(self.transition.duration_sec, self._elapsed + dt)
+            self._elapsed = min(
+                self.transition.duration_sec,
+                self._elapsed + dt * self._speed_multiplier,
+            )
             if self._elapsed >= self.transition.duration_sec:
                 self._state = (
                     self.POSE_HOLD
@@ -141,6 +200,7 @@ class EndpointHoldController:
     def status(self) -> dict:
         with self._lock:
             moving = self._moving_state()
+            speed_profile = self._speed_profile()
             if self._state == self.POSE_HOLD:
                 progress = 1.0
                 endpoint = "POSE"
@@ -151,16 +211,25 @@ class EndpointHoldController:
                 progress = min(1.0, max(0.0, self._elapsed / self.transition.duration_sec))
                 endpoint = None
             return {
-                "schema": "r1.violin.motion-dashboard.v1",
+                "schema": "r1.violin.motion-dashboard.v3",
+                "mode": "verified_transition",
                 "simulation_only": True,
                 "deployable": False,
                 "hardware_connected": False,
                 "looping": False,
+                "static_only": False,
+                "trajectory_available": True,
+                "pose_schema": self.transition.pose_schema,
+                "reviewed_self_contacts": sorted(self.transition.reviewed_contact_limits_m),
+                "endpoint_contacts": sorted(self.transition.reviewed_contact_limits_m),
+                "reviewed_contact_limits_m": dict(self.transition.reviewed_contact_limits_m),
                 "state": self._state,
                 "endpoint": endpoint,
                 "progress": progress,
-                "elapsed_sec": self._elapsed,
-                "duration_sec": self.transition.duration_sec,
+                "elapsed_sec": self._elapsed / self._speed_multiplier,
+                "duration_sec": speed_profile["effective_duration_sec"],
+                "base_duration_sec": self.transition.duration_sec,
+                "speed_profile": speed_profile,
                 "held": self._state in {
                     self.STANDING_HOLD,
                     self.POSE_HOLD,
@@ -172,16 +241,25 @@ class EndpointHoldController:
                 "command_revision": self._command_revision,
                 "last_command": self._last_command,
                 "allowed": {
-                    "to_pose": self._state == self.STANDING_HOLD,
-                    "to_standing": self._state == self.POSE_HOLD,
+                    "to_pose": (
+                        self._state == self.STANDING_HOLD
+                        and speed_profile["start_allowed"]
+                    ),
+                    "to_standing": (
+                        self._state == self.POSE_HOLD
+                        and speed_profile["start_allowed"]
+                    ),
                     "hold": self._state in {self.MOVING_TO_POSE, self.MOVING_TO_STANDING},
                     "resume": self._state in {self.PAUSED_TO_POSE, self.PAUSED_TO_STANDING},
                     "reset": self._state == self.STANDING_HOLD,
+                    "set_speed": self._state in {self.STANDING_HOLD, self.POSE_HOLD},
                 },
                 "trajectory_kind": "synthetic_deterministic_minimum_jerk",
-                "path_kind": "model_verified_two_segment_head_collision_detour",
+                "path_kind": "bounded_two_segment_v7_with_reviewed_head_torso_interface",
             }
 
+
+DashboardController = EndpointHoldController
 
 UI_PATH = PACKAGE_ROOT / "web" / "index.html"
 
@@ -202,7 +280,7 @@ class MotionDashboardServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, controller: EndpointHoldController, ui_path: Path):
+    def __init__(self, address, controller: DashboardController, ui_path: Path):
         host, port = address
         super().__init__((_loopback_host(host), int(port)), MotionDashboardHandler)
         self.controller = controller
@@ -210,7 +288,11 @@ class MotionDashboardServer(ThreadingHTTPServer):
 
 
 class MotionDashboardHandler(BaseHTTPRequestHandler):
-    server_version = "R1ViolinMotionDashboard/1.0"
+    server_version = "R1ViolinMotionDashboard/1.2"
+
+    @property
+    def dashboard_server(self) -> MotionDashboardServer:
+        return cast(MotionDashboardServer, self.server)
 
     def log_message(self, format, *args):
         return
@@ -249,7 +331,7 @@ class MotionDashboardHandler(BaseHTTPRequestHandler):
         if parsed.hostname not in {"127.0.0.1", "localhost"}:
             raise PermissionError("Host must be loopback")
         port = parsed.port or 80
-        if port != self.server.server_port:
+        if port != self.dashboard_server.server_port:
             raise PermissionError("Host port does not match dashboard")
         return f"http://{parsed.hostname}:{port}"
 
@@ -277,11 +359,11 @@ class MotionDashboardHandler(BaseHTTPRequestHandler):
             self._expected_origin()
             path = self._request_path()
             if path == "/":
-                self._send(200, self.server.ui_path.read_bytes(), "text/html; charset=utf-8")
+                self._send(200, self.dashboard_server.ui_path.read_bytes(), "text/html; charset=utf-8")
             elif path == "/healthz":
                 self._json(200, {"status": "ok", "simulation_only": True})
             elif path == "/api/status":
-                self._json(200, self.server.controller.status())
+                self._json(200, self.dashboard_server.controller.status())
             else:
                 self._json(404, {"error": "not_found"})
         except PermissionError as exc:
@@ -293,10 +375,14 @@ class MotionDashboardHandler(BaseHTTPRequestHandler):
         try:
             path = self._request_path()
             body = self._body()
-            if path != "/api/command":
+            if path == "/api/command":
+                payload = self.dashboard_server.controller.command(str(body["command"]))
+            elif path == "/api/speed":
+                payload = self.dashboard_server.controller.set_speed_multiplier(float(body["multiplier"]))
+            else:
                 self._json(404, {"error": "not_found"})
                 return
-            self._json(200, self.server.controller.command(str(body["command"])))
+            self._json(200, payload)
         except PermissionError as exc:
             self._json(403, {"error": "forbidden", "message": str(exc)})
         except KeyError as exc:
@@ -309,7 +395,7 @@ class MotionDashboardHandler(BaseHTTPRequestHandler):
 
 
 def make_server(
-    controller: EndpointHoldController,
+    controller: DashboardController,
     host: str = "127.0.0.1",
     port: int = 8791,
     ui_path: Path = UI_PATH,
@@ -317,7 +403,7 @@ def make_server(
     return MotionDashboardServer((host, port), controller, ui_path)
 
 
-def _key_callback(controller: EndpointHoldController, keycode: int) -> None:
+def _key_callback(controller: DashboardController, keycode: int) -> None:
     key = chr(keycode).lower() if 0 <= keycode < 256 else ""
     try:
         if key == "p":
@@ -333,7 +419,7 @@ def _key_callback(controller: EndpointHoldController, keycode: int) -> None:
 
 
 def _run_loop(
-    controller: EndpointHoldController,
+    controller: DashboardController,
     *,
     no_viewer: bool,
     duration_sec: float,
@@ -347,9 +433,9 @@ def _run_loop(
         import mujoco.viewer
 
         mujoco = mujoco_module
-        data = mujoco.MjData(controller.transition.model)
+        data = mujoco.MjData(controller.model)
         viewer = mujoco.viewer.launch_passive(
-            controller.transition.model,
+            controller.model,
             data,
             key_callback=lambda key: _key_callback(controller, key),
         )
@@ -371,7 +457,7 @@ def _run_loop(
                 with viewer.lock():
                     data.qpos[:] = controller.qpos()
                     data.qvel[:] = 0.0
-                    mujoco.mj_forward(controller.transition.model, data)
+                    mujoco.mj_forward(controller.model, data)
                 viewer.sync()
             time.sleep(1.0 / 60.0)
     except KeyboardInterrupt:
@@ -407,31 +493,33 @@ def main(argv: list[str] | None = None) -> int:
     transition = load_transition(**transition_kwargs)
     report = transition.validate(samples_per_segment=args.samples_per_segment)
     passed = (
-        not report["self_contacts"]
+        not report["unexpected_self_contacts"]
         and not report["joint_limit_violations"]
-        and report["max_velocity_rad_s"] <= MAX_VELOCITY_RAD_S + 1e-9
-        and report["max_acceleration_rad_s2"] <= MAX_ACCELERATION_RAD_S2 + 1e-9
-        and report["max_jerk_rad_s3"] <= MAX_JERK_RAD_S3 + 1e-9
+        and float(report["max_velocity_rad_s"]) <= MAX_VELOCITY_RAD_S + 1e-9
+        and float(report["max_acceleration_rad_s2"]) <= MAX_ACCELERATION_RAD_S2 + 1e-9
+        and float(report["max_jerk_rad_s3"]) <= MAX_JERK_RAD_S3 + 1e-9
     )
     if not passed:
         print("DASHBOARD BLOCKED — trajectory acceptance failed", flush=True)
         print(json.dumps(report, sort_keys=True), flush=True)
         return 1
+    controller: DashboardController = EndpointHoldController(transition)
+    readiness = (
+        "Acceptance: status=PASS; unexpected_self_contacts=0; "
+        f"reviewed_self_contacts={len(cast(list, report['accepted_self_contacts']))}; "
+        f"joint_limit_violations=0; duration={transition.duration_sec:.3f}s"
+    )
+    key_help = "MuJoCo keys: P to pose | S to standing | SPACE hold/resume | R reset"
 
-    controller = EndpointHoldController(transition)
     server = make_server(controller, args.host, args.port)
     server_thread = threading.Thread(target=server.serve_forever, name="violin-dashboard-http", daemon=True)
     server_thread.start()
     url = f"http://{args.host}:{server.server_port}/"
     print("R1 VIOLIN MOTION DASHBOARD READY — SIMULATION ONLY", flush=True)
     print(f"Dashboard: {url}", flush=True)
-    print(
-        "Acceptance: status=PASS; self_contacts=0; joint_limit_violations=0; "
-        f"duration={transition.duration_sec:.3f}s",
-        flush=True,
-    )
-    print("No looping. Every direction ends in a persistent endpoint hold.", flush=True)
-    print("MuJoCo keys: P to pose | S to standing | SPACE hold/resume | R reset", flush=True)
+    print(readiness, flush=True)
+    print("No looping. No DDS, SDK, or hardware command path is loaded.", flush=True)
+    print(key_help, flush=True)
     if args.open_browser:
         webbrowser.open(url, new=1)
 

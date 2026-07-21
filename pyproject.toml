@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "r1-violin-motion-dashboard"
-version = "1.0.0"
+version = "1.2.0"
 description = "Simulation-only MuJoCo dashboard for one-shot R1 standing-to-violin-pose transitions"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -28,6 +28,7 @@ test = []
 [project.scripts]
 r1-violin-dashboard = "r1_violin_motion_dashboard.dashboard:main"
 r1-violin-verify = "r1_violin_motion_dashboard.motion:main"
+r1-violin-joint-tuner = "r1_violin_motion_dashboard.joint_tuner:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

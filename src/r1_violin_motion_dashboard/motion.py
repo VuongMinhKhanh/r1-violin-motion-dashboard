@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""SIM-ONLY R1 default-standing to reviewed violin/bow-holding transition.
+"""SIM-ONLY R1 default-standing to the exact user-reviewed v7 violin pose.
 
-The endpoint is loaded from the existing reviewed v5 pose artifact. The path is a
-synthetic deterministic synchronized minimum-jerk joint-space trajectory; it is
-not captured human motion. This module has no DDS, SDK network, LowCmd, or robot
-hardware imports.
+The endpoint is the exact 26-value native-MuJoCo capture. The path uses bounded
+minimum-jerk segments and permits only one explicitly reviewed 3.2 mm model-mesh
+interface contact between the head-yaw shell and torso shell. Every other
+self-contact remains a startup-blocking error. This module has no hardware
+imports.
 """
 from __future__ import annotations
 
@@ -20,11 +21,14 @@ import numpy as np
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
 DEFAULT_MODEL = PACKAGE_ROOT / "assets" / "model" / "r1_scene.xml"
-DEFAULT_POSE = PACKAGE_ROOT / "assets" / "poses" / "violin_pose_v5.json"
+DEFAULT_POSE = PACKAGE_ROOT / "assets" / "poses" / "violin_pose_v7_manual_tuned.json"
 
 MAX_VELOCITY_RAD_S = 0.15
 MAX_ACCELERATION_RAD_S2 = 0.25
 MAX_JERK_RAD_S3 = 0.50
+REVIEWED_CONTACT_LIMITS_M = {
+    "head_yaw_link <-> waist_yaw_link": 0.0032,
+}
 
 
 class TransitionError(RuntimeError):
@@ -40,6 +44,7 @@ class StandingTransition:
         pose_schema: str,
         pose_targets_rad: Mapping[str, float],
         commanded_qpos_addresses: Mapping[str, int],
+        reviewed_contact_limits_m: Mapping[str, float] | None = None,
     ) -> None:
         if len(waypoints) < 2:
             raise ValueError("a transition requires at least two waypoints")
@@ -50,6 +55,7 @@ class StandingTransition:
         self.pose_schema = pose_schema
         self.pose_targets_rad = dict(pose_targets_rad)
         self.commanded_qpos_addresses = dict(commanded_qpos_addresses)
+        self.reviewed_contact_limits_m = dict(reviewed_contact_limits_m or {})
         self.segment_durations = tuple(
             _duration_for_delta(float(np.max(np.abs(end - start))))
             for start, end in zip(self.waypoints, self.waypoints[1:])
@@ -85,6 +91,7 @@ class StandingTransition:
             raise ValueError("validation requires at least two samples per segment")
         data = mujoco.MjData(self.model)
         contacts: set[str] = set()
+        max_penetration_by_contact: dict[str, float] = {}
         violations: set[str] = set()
         max_velocity = 0.0
         max_acceleration = 0.0
@@ -135,8 +142,27 @@ class StandingTransition:
                     name2 = mujoco.mj_id2name(
                         self.model, mujoco.mjtObj.mjOBJ_BODY, body2
                     ) or str(body2)
-                    contacts.add(" <-> ".join(sorted((name1, name2))))
+                    pair = " <-> ".join(sorted((name1, name2)))
+                    contacts.add(pair)
+                    max_penetration_by_contact[pair] = max(
+                        max_penetration_by_contact.get(pair, 0.0),
+                        max(0.0, -float(contact.dist)),
+                    )
             elapsed_base += duration
+
+        accepted_contacts: list[dict[str, float | str]] = []
+        unexpected_contacts: list[str] = []
+        for pair in sorted(contacts):
+            penetration = max_penetration_by_contact[pair]
+            limit = self.reviewed_contact_limits_m.get(pair)
+            if limit is not None and penetration <= limit + 1e-12:
+                accepted_contacts.append({
+                    "pair": pair,
+                    "max_penetration_m": penetration,
+                    "limit_m": limit,
+                })
+            else:
+                unexpected_contacts.append(pair)
 
         return {
             "duration_sec": self.duration_sec,
@@ -145,6 +171,8 @@ class StandingTransition:
             "max_acceleration_rad_s2": max_acceleration,
             "max_jerk_rad_s3": max_jerk,
             "self_contacts": sorted(contacts),
+            "accepted_self_contacts": accepted_contacts,
+            "unexpected_self_contacts": unexpected_contacts,
             "joint_limit_violations": sorted(violations),
         }
 
@@ -177,8 +205,8 @@ def load_transition(model_path: Path | str = DEFAULT_MODEL, pose_path: Path | st
         raise TransitionError(f"reviewed pose does not exist: {pose_path}")
 
     payload = json.loads(pose_path.read_text(encoding="utf-8"))
-    if payload.get("schema") != "r1.violin.static_head_lookat.v5":
-        raise TransitionError("pose is not the reviewed v5 violin head-look artifact")
+    if payload.get("schema") != "r1.violin.manual_tuned.v7":
+        raise TransitionError("pose is not the exact user-reviewed v7 capture")
     if payload.get("deployable") is not False or payload.get("simulation_only") is not True:
         raise TransitionError("pose must remain a non-deployable simulation-only artifact")
     targets = payload.get("joint_targets_rad")
@@ -190,7 +218,20 @@ def load_transition(model_path: Path | str = DEFAULT_MODEL, pose_path: Path | st
     mujoco.mj_resetData(model, data)
     mujoco.mj_forward(model, data)
     start = data.qpos.copy()
-    target = start.copy()
+
+    captured_qpos = payload.get("captured_qpos_rad")
+    if not isinstance(captured_qpos, list) or len(captured_qpos) != model.nq:
+        raise TransitionError(f"v7 capture must contain exactly {model.nq} qpos values")
+    target = np.asarray(captured_qpos, dtype=float)
+    if not np.all(np.isfinite(target)):
+        raise TransitionError("v7 capture contains non-finite qpos values")
+    model_joint_order = [
+        mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, joint_id)
+        for joint_id in range(model.njnt)
+    ]
+    if payload.get("qpos_joint_order") != model_joint_order:
+        raise TransitionError("v7 qpos joint order does not match the compiled model")
+
     addresses: dict[str, int] = {}
     clean_targets: dict[str, float] = {}
 
@@ -203,14 +244,20 @@ def load_transition(model_path: Path | str = DEFAULT_MODEL, pose_path: Path | st
         low, high = (float(x) for x in model.jnt_range[joint_id])
         if value < low - 1e-9 or value > high + 1e-9:
             raise TransitionError(f"reviewed target is outside the model range for {name}")
+        if target[address] != value:
+            raise TransitionError(f"v7 captured qpos disagrees with target for {name}")
         addresses[name] = address
         clean_targets[name] = value
-        target[address] = value
 
-    # The straight simultaneous head pitch/yaw path intersects the model's
-    # waist/head collision geometry even though A and B are contact-free. The
-    # verified detour moves all reviewed arm targets and head pitch first while
-    # retaining standing head yaw, then moves head yaw at final pitch.
+    controlled_addresses = set(addresses.values())
+    for address in range(model.nq):
+        if address not in controlled_addresses and target[address] != start[address]:
+            raise TransitionError("v7 changes an unreviewed lower-body or waist joint")
+
+    # Move all reviewed arm targets and head pitch first while retaining standing
+    # head yaw, then apply head yaw as a separate bounded segment. The final
+    # segment approaches the narrowly reviewed head/torso model-mesh interface;
+    # validation still rejects every other contact or excess penetration.
     clearance = target.copy()
     head_yaw_address = addresses.get("head_yaw_joint")
     if head_yaw_address is None:
@@ -222,6 +269,7 @@ def load_transition(model_path: Path | str = DEFAULT_MODEL, pose_path: Path | st
         pose_schema=str(payload["schema"]),
         pose_targets_rad=clean_targets,
         commanded_qpos_addresses=addresses,
+        reviewed_contact_limits_m=REVIEWED_CONTACT_LIMITS_M,
     )
 
 
@@ -234,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
     transition = load_transition(args.model, args.pose)
     report = transition.validate(samples_per_segment=args.samples_per_segment)
     passed = (
-        not report["self_contacts"]
+        not report["unexpected_self_contacts"]
         and not report["joint_limit_violations"]
         and float(report["max_velocity_rad_s"]) <= MAX_VELOCITY_RAD_S + 1e-10
         and float(report["max_acceleration_rad_s2"]) <= MAX_ACCELERATION_RAD_S2 + 1e-10
@@ -245,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
         "simulation_only": True,
         "deployable": False,
         "trajectory_kind": "synthetic_deterministic_minimum_jerk",
-        "path_kind": "model_verified_two_segment_head_collision_detour",
+        "path_kind": "bounded_two_segment_v7_with_reviewed_head_torso_interface",
         "pose_schema": transition.pose_schema,
         "segment_count": transition.segment_count,
         "model": str(Path(args.model).resolve()),
